@@ -160,7 +160,7 @@
 
   let videoUrl = null;
   let audioBuffer = null, audioKey = null;          // letzte Vertonung (gleicher Text = keine neuen Zeichen)
-  let finalUrl = null, finalExt = "mp4", finalSecs = 0, doneSnapshot = null;
+  let finalBlob = null, finalUrl = null, finalExt = "mp4", finalSecs = 0, doneSnapshot = null;
   let phase = "idle";                                // idle | voicing | recording | done
   let view = "edit";                                 // edit | result
   let message = null;
@@ -358,7 +358,8 @@
         finalExt = type.includes("mp4") ? "mp4" : "webm";
         finalSecs = Math.round((s.endAt || ctx.currentTime) - s.startAt);
         if (finalUrl) URL.revokeObjectURL(finalUrl);
-        finalUrl = URL.createObjectURL(new Blob(chunks, { type }));
+        finalBlob = new Blob(chunks, { type });
+        finalUrl = URL.createObjectURL(finalBlob);
         stage.loop = false; stage.muted = false; stage.controls = true;
         stage.src = finalUrl;
         phase = "done"; doneSnapshot = snap;
@@ -409,20 +410,63 @@
     render();
   });
 
+  // ---------- Herunterladen ----------
+  if (inFrame) stage.setAttribute("controlsList", "nodownload");   // Download im Player-Menü ginge im Embed ins Leere
+
+  function saveIn(win, blob, name) {
+    const url = win.URL.createObjectURL(blob);
+    const a = win.document.createElement("a");
+    a.href = url; a.download = name;
+    win.document.body.appendChild(a); a.click(); a.remove();
+    win.setTimeout(() => win.URL.revokeObjectURL(url), 60000);
+  }
+
+  // Eingebettet (z. B. in Notion) verwirft der Browser Downloads aus dem Rahmen stillschweigend.
+  // Ein kurz geöffneter eigener Tab darf speichern und schließt sich danach wieder.
+  function saveViaTab(blob, name) {
+    let w = null;
+    try { w = window.open("", "_blank"); } catch {}
+    if (!w) return false;
+    try {
+      const d = w.document;
+      d.title = "Video wird heruntergeladen …";
+      d.body.style.cssText = "margin:0;min-height:100vh;display:grid;place-items:center;text-align:center;font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#1a2b33;background:#f6f8f9";
+      const p = d.createElement("p");
+      p.style.cssText = "max-width:340px;padding:24px";
+      p.textContent = "✓ Dein Video wird heruntergeladen. Du kannst diesen Tab danach schließen.";
+      d.body.appendChild(p);
+      saveIn(w, blob, name);
+      // Erst schließen, wenn kein Speichern-Dialog mehr offen ist (dann hat der Tab wieder den Fokus)
+      const opened = Date.now();
+      const timer = w.setInterval(() => {
+        if (Date.now() - opened < 3000) return;
+        if (d.hasFocus() || d.visibilityState === "hidden") { w.clearInterval(timer); w.close(); }
+      }, 500);
+      return true;
+    } catch {
+      try { w.close(); } catch {}
+      return false;
+    }
+  }
+
   $("download").addEventListener("click", () => {
-    if (!finalUrl) return;
-    const a = document.createElement("a");
-    a.href = finalUrl; a.download = "uebungsvideo." + finalExt;
-    document.body.appendChild(a); a.click(); a.remove();
+    if (!finalBlob) return;
+    const name = "uebungsvideo." + finalExt;
+    let started = true;
+    if (inFrame) started = saveViaTab(finalBlob, name);
+    else saveIn(window, finalBlob, name);
+
     const after = $("afterDownload");
     after.innerHTML = "";
-    const ok = document.createElement("span");
-    ok.className = "ok"; ok.textContent = "✓ Heruntergeladen – jetzt unten in Notion hochladen";
-    after.appendChild(ok);
+    const note = document.createElement("span");
+    after.className = started ? "status" : "status error";
+    if (started) { note.className = "ok"; note.textContent = "✓ Heruntergeladen – jetzt unten in Notion hochladen"; }
+    else note.textContent = "Der Browser hat den Download blockiert.";
+    after.appendChild(note);
     if (inFrame) {
       const a2 = document.createElement("a");
       a2.className = "link"; a2.href = location.href; a2.target = "_blank"; a2.rel = "noopener";
-      a2.textContent = " · Nichts passiert? In neuem Tab öffnen";
+      a2.textContent = started ? " · Nichts passiert? In neuem Tab öffnen" : " Tool in neuem Tab öffnen";
       after.appendChild(a2);
     }
   });
